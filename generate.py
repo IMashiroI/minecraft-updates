@@ -44,8 +44,25 @@ def dump(path, obj):
 
 def build():
     old = json.loads(MANIFEST.read_text("utf-8-sig"))
-    check(old["schema"] == 1 and old["minecraft"] == "26.3" and type(old["version"]) is int
-          and 0 < old["version"] < 10**18-1, "Ошибка старого update.json")
+    check(old["schema"] in (1,2) and old["minecraft"]=="26.3", "Ошибка версии Minecraft")
+    def version(v):
+        check(isinstance(v,str) and re.fullmatch(r"(0|[1-9][0-9]{0,5})([.](0|[1-9][0-9]{0,5})){2}",v), "Неверная версия")
+        return tuple(map(int,v.split(".")))
+    if old["schema"]==1:
+        check(type(old["version"]) is int and 0<old["version"]<10**18-1, "Ошибка версии")
+    else:
+        version(old["version"])
+    layout_path=ROOT/"keybindings.json"
+    layout=None
+    if layout_path.exists():
+        layout=json.loads(layout_path.read_text("utf-8-sig"))
+        check(isinstance(layout,dict) and 1<=len(layout)<=2048,"Неверная раскладка")
+        for name,value in layout.items():
+            check(re.fullmatch(r"key_[A-Za-z0-9_.-]{1,180}",name) and isinstance(value,str) and
+                  re.fullmatch(r"(key[.](keyboard|mouse)[.][a-z0-9_.-]{1,64}|scancode[.][0-9]{1,6})",value),
+                  "В раскладке допустимы только назначения клавиш")
+    elif "keybindings" in old:
+        raise ValueError("Восстановите keybindings.json для игроков, пропустивших выпуск")
     items = {}
     total = 0
 
@@ -77,7 +94,10 @@ def build():
 
     for action in old["actions"]:
         path = action["path"]
-        validate(path)
+        if path.startswith("mods/") and path.endswith(".jar.disabled") and action["op"]=="delete":
+            validate(path.removesuffix(".disabled"))
+        else:
+            validate(path)
         key = path.lower()
         if key in items:
             check(items[key]["path"] == path, f"Не меняйте только регистр имени {path}")
@@ -87,12 +107,25 @@ def build():
     note = " ".join((ROOT/"notes.txt").read_text("utf-8-sig").split())
     check(len(note.encode("utf-16-le"))<=600 and not any(unicodedata.category(c) in ("Cc","Cf") or c=="§" for c in note),
           "Сократите notes.txt до 300 символов и уберите управляющие знаки")
-    new = {"schema":1,"minecraft":"26.3","version":old["version"],"notes":note,
+    modern=old["schema"]==2 or layout is not None
+    new = {"schema":2 if modern else 1,"minecraft":"26.3","version":old["version"],"notes":note,
            "actions":[items[key] for key in sorted(items)]}
+    changed_keys=False
+    if layout is not None:
+        prior=old.get("keybindings",{})
+        changed_keys=prior.get("values")!=layout
+        new["keybindings"]={"since":prior.get("since"),"values":layout}
     if old != new:
-        new["version"]+=1
+        if modern:
+            major,minor,patch=version(old["version"]) if old["schema"]==2 else (1,0,0)
+            new["version"]=f"{major}.{minor}.{patch+1}"
+            version(new["version"])
+            if changed_keys:
+                new["keybindings"]["since"]=new["version"]
+        else:
+            new["version"]+=1
         dump(MANIFEST,new)
-    print("PackPilot v%d, %d actions" % (new["version"],len(items)))
+    print("PackPilot v%s, %d actions" % (new["version"],len(items)))
     for a in new["actions"]:
         print(a["op"],a["path"])
     repo = os.environ.get("GITHUB_REPOSITORY")

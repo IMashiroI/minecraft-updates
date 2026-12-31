@@ -5,6 +5,7 @@ on:
     paths:
       - 'files/**'
       - 'external.json'
+      - 'keybindings.json'
       - 'notes.txt'
       - 'generate.py'
       - '.github/workflows/update.yml'
