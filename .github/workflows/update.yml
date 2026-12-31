@@ -1,0 +1,35 @@
+name: PackPilot
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'files/**'
+      - 'external.json'
+      - 'notes.txt'
+      - 'generate.py'
+      - '.github/workflows/update.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: packpilot-main
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - name: Validate files and build manifest
+        run: python3 generate.py
+      - name: Publish update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- update.json client/packpilot.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Update PackPilot manifest"
+          git push origin HEAD:main
