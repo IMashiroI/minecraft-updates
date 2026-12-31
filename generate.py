@@ -44,7 +44,7 @@ def dump(path, obj):
 
 def build():
     old = json.loads(MANIFEST.read_text("utf-8-sig"))
-    check(old["schema"] in (1,2) and old["minecraft"]=="26.3", "Ошибка версии Minecraft")
+    check(old["schema"] in (1,2,3) and old["minecraft"]=="26.3", "Ошибка версии Minecraft")
     def version(v):
         check(isinstance(v,str) and re.fullmatch(r"(0|[1-9][0-9]{0,5})([.](0|[1-9][0-9]{0,5})){2}",v), "Неверная версия")
         return tuple(map(int,v.split(".")))
@@ -52,17 +52,19 @@ def build():
         check(type(old["version"]) is int and 0<old["version"]<10**18-1, "Ошибка версии")
     else:
         version(old["version"])
-    layout_path=ROOT/"keybindings.json"
-    layout=None
-    if layout_path.exists():
-        layout=json.loads(layout_path.read_text("utf-8-sig"))
-        check(isinstance(layout,dict) and 1<=len(layout)<=2048,"Неверная раскладка")
-        for name,value in layout.items():
-            check(re.fullmatch(r"key_[A-Za-z0-9_.-]{1,180}",name) and isinstance(value,str) and
-                  re.fullmatch(r"(key[.](keyboard|mouse)[.][a-z0-9_.-]{1,64}|scancode[.][0-9]{1,6})",value),
-                  "В раскладке допустимы только назначения клавиш")
-    elif "keybindings" in old:
-        raise ValueError("Восстановите keybindings.json для игроков, пропустивших выпуск")
+    def clean(value,maxlen):
+        check(isinstance(value,str) and len(value.encode('utf-16-le'))<=maxlen*2
+              and all(c=="\n" or (unicodedata.category(c) not in ("Cc","Cf") and c!="§") for c in value),
+              "Сократите описание или уберите управляющие знаки")
+        return value.strip()
+    detail_file=ROOT/"details.json"
+    details=json.loads(detail_file.read_text("utf-8-sig")) if detail_file.exists() else {}
+    check(isinstance(details,dict),"Ожидался объект details.json")
+    for path,row in details.items():
+        if path!="@jei":
+            validate(path)
+        check(isinstance(row,dict) and set(row)=={"title","description"} and clean(row["title"],100)
+              and "\n" not in row["title"] and clean(row["description"],500), f"Проверьте описание {path}")
     items = {}
     total = 0
 
@@ -104,34 +106,25 @@ def build():
         else:
             items[key] = {"op":"delete","path":path}
     check(len(items)<=512,"Более 512 действий")
-    note = " ".join((ROOT/"notes.txt").read_text("utf-8-sig").split())
-    check(len(note.encode("utf-16-le"))<=600 and not any(unicodedata.category(c) in ("Cc","Cf") or c=="§" for c in note),
-          "Сократите notes.txt до 300 символов и уберите управляющие знаки")
-    modern=old["schema"]==2 or layout is not None
-    new = {"schema":2 if modern else 1,"minecraft":"26.3","version":old["version"],"notes":note,
-           "actions":[items[key] for key in sorted(items)]}
-    changed_keys=False
-    if layout is not None:
-        prior=old.get("keybindings",{})
-        changed_keys=prior.get("values")!=layout
-        new["keybindings"]={"since":prior.get("since"),"values":layout}
-    if old != new:
-        if modern:
-            major,minor,patch=version(old["version"]) if old["schema"]==2 else (1,0,0)
-            new["version"]=f"{major}.{minor}.{patch+1}"
-            version(new["version"])
-            if changed_keys:
-                new["keybindings"]["since"]=new["version"]
-        else:
-            new["version"]+=1
+    note=clean((ROOT/"notes.txt").read_text("utf-8-sig"),800)
+    # Each release keeps the complete desired set and all previous removals.
+    history=old.get("history",[])
+    new={"schema":3,"minecraft":"26.3","version":old["version"],"notes":note,
+         "actions":[items[key] for key in sorted(items)],"details":details,"history":history}
+    if "@jei" in details and old.get("resetJei"):
+        new["resetJei"]=old["resetJei"]
+    if old!=new:
+        major,minor,patch=version(old["version"]) if old["schema"]>=2 else (1,0,0)
+        new["version"]=f"{major}.{minor}.{patch+1}"
+        version(new["version"])
+        if old["schema"]==3:
+            new["history"]=(history+[{"version":old["version"],"notes":old.get("notes","")}])[-100:]
+        if "@jei" in details and "resetJei" not in new:
+            new["resetJei"]=new["version"]
+        check(len(json.dumps(new,ensure_ascii=False,indent=2).encode("utf8"))<1024*1024, "Слишком большой манифест")
         dump(MANIFEST,new)
     print("PackPilot v%s, %d actions" % (new["version"],len(items)))
     for a in new["actions"]:
         print(a["op"],a["path"])
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    if repo:
-        (ROOT/"client").mkdir(exist_ok=True)
-        dump(ROOT/"client/packpilot.json", {"repository":repo, "branch":"main"})
-
 if __name__ == "__main__":
     build()
